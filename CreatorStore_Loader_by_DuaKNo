@@ -35,7 +35,8 @@ local TYPES = {
 	{ name = "Decals", cat = "Decal", id = 13 },
 	{ name = "Meshes", cat = "MeshPart", id = 40 },
 	{ name = "Videos", cat = "Video", id = 62 },
-	{ name = "Animations", id = 24 },
+	{ name = "Emotes", anim = { "EmoteAnimation" }, id = 61 },
+	{ name = "Animations", anim = { "IdleAnimation", "WalkAnimation", "RunAnimation", "JumpAnimation", "FallAnimation", "ClimbAnimation", "SwimAnimation", "PoseAnimation", "MoodAnimation" }, id = 24 },
 }
 local SORTS = { { "Relevance", "Relevance" }, { "Top", "Top" }, { "Trending", "Trending" }, { "Newest", "CreateTime" } }
 local state = { type = 1, sort = 1, keep = true, loop = true, asTool = false, token = 0, nextTok = nil, loading = false, query = "", shown = 0 }
@@ -177,8 +178,67 @@ local function searchV1(q, info, tok)
 	end
 	return out, #ids >= 30 and ("p:" .. (page + 1)) or nil
 end
+-- emotes / animations come from the avatar catalog (the Creator Store search has no animation category)
+local searchAnimAny
+do
+	local AES = game:GetService("AvatarEditorService")
+	local cache, n = {}, 0
+	local function viaService(q, info, tok)
+		local pages = tok and cache[tok]
+		if pages then
+			if not pcall(pages.AdvanceToNextPageAsync, pages) then return end
+		else
+			local ok
+			ok, pages = pcall(function()
+				local p, types = CatalogSearchParams.new(), {}
+				for _, name in ipairs(info.anim) do
+					local ok2, v = pcall(function() return Enum.AvatarAssetType[name] end)
+					if ok2 and v then types[#types + 1] = v end
+				end
+				p.SearchKeyword, p.AssetTypes, p.IncludeOffSale = q, types, true
+				return AES:SearchCatalog(p)
+			end)
+			if not ok or not pages then return end
+		end
+		local ok, page = pcall(pages.GetCurrentPage, pages)
+		if not ok or type(page) ~= "table" then return end
+		local out = {}
+		for _, it in ipairs(page) do
+			if it.Id and not string.find(tostring(it.ItemType), "Bundle") then
+				out[#out + 1] = { id = it.Id, name = it.Name or ("ID " .. fmt(it.Id)), creator = it.CreatorName, typeId = info.id, named = true }
+			end
+		end
+		local nxt
+		if not pages.IsFinished then n += 1 nxt = "a" .. n cache[nxt] = pages end
+		return out, nxt
+	end
+	local function viaHttp(q, info, tok)
+		local url = "https://catalog.roblox.com/v1/search/items/details?Category=12&Limit=30"
+		if info.id == 61 then url = url .. "&Subcategory=39" end
+		if q ~= "" then url = url .. "&Keyword=" .. HS:UrlEncode(q) end
+		local cur = tok and string.match(tok, "^c:(.+)")
+		if cur then url = url .. "&Cursor=" .. HS:UrlEncode(cur) end
+		local d = dec(http({ Url = url, Method = "GET" }))
+		if not d or type(d.data) ~= "table" then return end
+		local out = {}
+		for _, e in ipairs(d.data) do
+			local ty = e.assetType
+			if e.id and e.itemType ~= "Bundle" and (ty == nil or ((info.id == 61) == (ty == 61))) then
+				out[#out + 1] = { id = e.id, name = e.name or ("ID " .. fmt(e.id)), creator = e.creatorName, typeId = ty or info.id, named = true }
+			end
+		end
+		return out, d.nextPageCursor and ("c:" .. d.nextPageCursor) or nil
+	end
+	searchAnimAny = function(q, info, tok)
+		local items, nxt
+		if not (tok and string.sub(tok, 1, 2) == "c:") then items, nxt = viaService(q, info, tok) end
+		if not items and not (tok and string.sub(tok, 1, 1) == "a") then items, nxt = viaHttp(q, info, tok) end
+		return items, nxt
+	end
+end
 local function search(q, info, tok)
 	if info.kw then q = (q ~= "" and q .. " " or "") .. info.kw end
+	if info.anim then return searchAnimAny(q, info, tok) end
 	local items, nxt
 	if info.cat and not (tok and string.sub(tok, 1, 2) == "p:") then items, nxt = searchV2(q, info, tok) end
 	if not items then items, nxt = searchV1(q, info, tok) end
